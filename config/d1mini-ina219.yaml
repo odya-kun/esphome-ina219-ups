@@ -1,0 +1,143 @@
+# Wemos D1 mini + Waveshare UPS Module 3S (INA219), deep sleep
+# UPS I2C voltage switch: 3V3
+# Wiring (UPS pin -> D1 mini): 1 SCL -> D1, 2 SDA -> D2, 3 3V3 -> 3V3, 5 GND -> G
+# Leave the D1 mini 5V pin unconnected. Unplug the 3V3 wire before connecting USB.
+# Also D0 -> RST (wake-up)
+
+esphome:
+  name: d1mini-ina219
+
+esp8266:
+  board: d1_mini
+
+logger:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  fast_connect: true        # shorter awake time
+
+api:
+  encryption:
+    key: !secret api_key
+  on_client_connected:
+    - delay: 2s             # time for the OTA toggle state to arrive from HA
+    - component.update: ina
+    - component.update: wifi_rssi
+    - component.update: uptime_s
+    - component.update: dbg
+    - delay: 1s             # let the values go out
+    - if:
+        condition:
+          binary_sensor.is_on: ota_mode
+        then:
+          - deep_sleep.prevent: ds
+    - if:
+        condition:
+          # sleep early only once HA has really sent the toggle state
+          lambda: 'return id(ota_mode).has_state() && !id(ota_mode).state;'
+        then:
+          - deep_sleep.enter: ds
+
+# Debug info
+debug:
+  id: dbg
+  update_interval: never
+
+# refresh readings while the node stays awake (pairing / OTA mode)
+interval:
+  - interval: 10s
+    then:
+      - component.update: ina
+      - component.update: wifi_rssi
+      - component.update: uptime_s
+      - component.update: dbg
+
+text_sensor:
+  - platform: debug
+    device:
+      name: "Device Info"
+    reset_reason:
+      name: "Reset Reason"
+  - platform: wifi_info
+    ip_address:
+      name: "IP Address"
+    ssid:
+      name: "WiFi SSID"
+    bssid:
+      name: "WiFi BSSID"
+  - platform: version
+    name: "ESPHome Version"
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+i2c:
+  sda: GPIO4                # D2
+  scl: GPIO5                # D1
+  scan: true
+
+sensor:
+  - platform: ina219
+    id: ina
+    address: 0x41
+    shunt_resistance: 0.01 ohm
+    max_voltage: 16V
+    max_current: 5A
+    update_interval: never  # read only when told to
+    bus_voltage:
+      name: "UPS Battery Voltage"
+      id: battery_voltage
+    current:
+      name: "UPS Battery Current"
+    power:
+      name: "UPS Battery Power"
+
+  # rough estimate for 3 cells in series: 9.0 V = 0 %, 12.6 V = 100 %
+  - platform: copy
+    source_id: battery_voltage
+    name: "UPS Battery Level"
+    unit_of_measurement: "%"
+    device_class: battery
+    accuracy_decimals: 0
+    filters:
+      - calibrate_linear:
+          - 9.0 -> 0.0
+          - 12.6 -> 100.0
+      - clamp:
+          min_value: 0
+          max_value: 100
+
+  # debug
+  - platform: wifi_signal
+    id: wifi_rssi
+    name: "WiFi Signal"
+    update_interval: never
+  - platform: uptime
+    id: uptime_s
+    name: "Uptime"            # seconds awake since the last wake-up
+    update_interval: never
+  - platform: debug
+    free:
+      name: "Heap Free"
+    block:
+      name: "Heap Max Block"
+    fragmentation:
+      name: "Heap Fragmentation"
+    loop_time:
+      name: "Loop Time"
+
+# Create this toggle in HA: Settings > Devices & services > Helpers
+binary_sensor:
+  - platform: homeassistant
+    id: ota_mode
+    entity_id: input_boolean.d1mini_ota_mode
+    on_release:             # toggle switched off: go back to sleep
+      - deep_sleep.allow: ds
+      - deep_sleep.enter: ds
+
+deep_sleep:
+  id: ds
+  run_duration: 5min        # TEMPORARY for pairing; set back to 30s
+  sleep_duration: 5min

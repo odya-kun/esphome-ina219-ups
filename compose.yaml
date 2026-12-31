@@ -1,0 +1,7 @@
+services:
+  esphome:
+    image: ghcr.io/esphome/esphome
+    volumes:
+      - ./config:/config
+    ports:
+      - "127.0.0.1:6052:6052"   # dashboard, reachable from this Mac only

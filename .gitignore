@@ -1,0 +1,8 @@
+secrets.yaml
+.esphome/
+.venv/
+.DS_Store
+# ESPHome Device Builder state (includes a private key)
+.device-builder*
+.receiver_peers.json
+.offloader_pairings.json
