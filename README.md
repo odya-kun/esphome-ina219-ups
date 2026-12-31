@@ -36,6 +36,14 @@ Docker on macOS can't access USB, so the first flash goes through the browser.
 
     docker compose run --rm esphome run d1mini-ina219.yaml --device <node-ip>
 
+## Failure behaviour
+
+- If the INA219 stops answering, the battery entities show "unknown" in Home
+  Assistant until it answers again.
+- The board does not restart when Wi-Fi or Home Assistant is away, so the
+  moving averages survive an outage. If it ever stays offline after the network
+  is back, power-cycle it.
+
 ## To verify on hardware
 
 - Board model is the UPS Module 3S.
