@@ -6,6 +6,8 @@
 # Calculations ported from the hass-ina219-ups-hat integration.
 
 substitutions:
+  fw_version: "1.0.0"                # bump on each firmware change
+  git_rev: "unknown"                 # filled in by the Makefile
   update_interval: 10s
   batteries_count: "3"
   battery_capacity: "3000"          # mAh
@@ -16,6 +18,9 @@ substitutions:
 esphome:
   name: d1mini-ina219
   friendly_name: Hassio UPS
+  project:                          # shown in HA device info and in the logs
+    name: "odya-kun.d1mini-ina219"
+    version: "${fw_version}+${git_rev}"
 
 esp8266:
   board: d1_mini
