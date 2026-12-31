@@ -61,14 +61,12 @@ text_sensor:
       name: "IP Address"
     ssid:
       name: "WiFi SSID"
-    bssid:
-      name: "WiFi BSSID"
   - platform: version
     name: "ESPHome Version"
 
 ota:
   - platform: esphome
-    password: !secret ota_password
+    encryption:             # reuses the API key
 
 i2c:
   sda: GPIO4                # D2
@@ -223,12 +221,6 @@ sensor:
     name: "Uptime"            # seconds awake since the last wake-up
     update_interval: never
   - platform: debug
-    free:
-      name: "Heap Free"
-    block:
-      name: "Heap Max Block"
-    fragmentation:
-      name: "Heap Fragmentation"
     loop_time:
       name: "Loop Time"
 
