@@ -1,11 +1,21 @@
-# Wemos D1 mini + Waveshare UPS Module 3S (INA219), deep sleep
+# Wemos D1 mini + 3S INA219 UPS
 # UPS I2C voltage switch: 3V3
 # Wiring (UPS pin -> D1 mini): 1 SCL -> D1, 2 SDA -> D2, 3 3V3 -> 3V3, 5 GND -> G
 # Leave the D1 mini 5V pin unconnected. Unplug the 3V3 wire before connecting USB.
-# Also D0 -> RST (wake-up)
+# Runs continuously (no deep sleep): smoothing and power-loss detection need it.
+# Calculations ported from the hass-ina219-ups-hat integration.
+
+substitutions:
+  update_interval: 10s
+  batteries_count: "3"
+  battery_capacity: "3000"          # mAh
+  min_online_current: "-100"        # mA
+  min_charging_current: "55"        # mA
+  shunt_resistance: "0.1 ohm"       # as the old integration assumed; check the resistor
 
 esphome:
   name: d1mini-ina219
+  friendly_name: Hassio UPS
 
 esp8266:
   board: d1_mini
@@ -20,35 +30,22 @@ wifi:
 api:
   encryption:
     key: !secret api_key
-  on_client_connected:
-    - delay: 2s             # time for the OTA toggle state to arrive from HA
-    - component.update: ina
-    - component.update: wifi_rssi
-    - component.update: uptime_s
-    - component.update: dbg
-    - delay: 1s             # let the values go out
-    - if:
-        condition:
-          binary_sensor.is_on: ota_mode
-        then:
-          - deep_sleep.prevent: ds
-    - if:
-        condition:
-          # sleep early only once HA has really sent the toggle state
-          lambda: 'return id(ota_mode).has_state() && !id(ota_mode).state;'
-        then:
-          - deep_sleep.enter: ds
 
 # Debug info
 debug:
   id: dbg
   update_interval: never
 
-# refresh readings while the node stays awake (pairing / OTA mode)
 interval:
-  - interval: 10s
+  - interval: ${update_interval}
     then:
-      - component.update: ina
+      - component.update: ina          # raw values and moving averages
+      - component.update: ups_voltage
+      - component.update: ups_current
+      - component.update: ups_power
+      - component.update: ups_soc
+      - component.update: ups_capacity
+      - component.update: ups_time
       - component.update: wifi_rssi
       - component.update: uptime_s
       - component.update: dbg
@@ -79,35 +76,142 @@ i2c:
   scan: true
 
 sensor:
+  # raw readings, not sent to HA
   - platform: ina219
     id: ina
     address: 0x41
-    shunt_resistance: 0.01 ohm
-    max_voltage: 16V
-    max_current: 5A
-    update_interval: never  # read only when told to
+    shunt_resistance: ${shunt_resistance}
+    max_voltage: 32V
+    max_current: 3.2A
+    update_interval: never
     bus_voltage:
-      name: "UPS Battery Voltage"
-      id: battery_voltage
+      id: bus_raw
+      internal: true
+    shunt_voltage:
+      id: shunt_raw
+      internal: true
     current:
-      name: "UPS Battery Current"
-    power:
-      name: "UPS Battery Power"
+      id: current_raw
+      internal: true
 
-  # rough estimate for 3 cells in series: 9.0 V = 0 %, 12.6 V = 100 %
+  # moving averages with the same window lengths as the integration
   - platform: copy
-    source_id: battery_voltage
-    name: "UPS Battery Level"
+    source_id: bus_raw
+    id: bus_sma10
+    internal: true
+    filters:
+      - sliding_window_moving_average: {window_size: 10, send_every: 1, send_first_at: 1}
+  - platform: copy
+    source_id: bus_raw
+    id: bus_sma6
+    internal: true
+    filters:
+      - sliding_window_moving_average: {window_size: 6, send_every: 1, send_first_at: 1}
+  - platform: copy
+    source_id: shunt_raw
+    id: shunt_sma5
+    internal: true
+    filters:
+      - sliding_window_moving_average: {window_size: 5, send_every: 1, send_first_at: 1}
+  - platform: copy
+    source_id: current_raw
+    id: current_sma10
+    internal: true
+    filters:
+      - sliding_window_moving_average: {window_size: 10, send_every: 1, send_first_at: 1}
+  - platform: copy
+    source_id: current_raw
+    id: current_sma6
+    internal: true
+    filters:
+      - sliding_window_moving_average: {window_size: 6, send_every: 1, send_first_at: 1}
+
+  # values sent to HA
+  - platform: template
+    id: ups_voltage
+    name: "Voltage"
+    unit_of_measurement: "V"
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 2
+    update_interval: never
+    lambda: 'return id(bus_sma10).state + id(shunt_sma5).state;'
+  - platform: template
+    id: ups_current
+    name: "Current"
+    unit_of_measurement: "A"
+    device_class: current
+    state_class: measurement
+    accuracy_decimals: 2
+    update_interval: never
+    lambda: 'return id(current_sma10).state;'
+  - platform: template
+    id: ups_power
+    name: "Power"
+    unit_of_measurement: "W"
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 2
+    update_interval: never
+    lambda: 'return id(bus_sma10).state * id(current_sma10).state;'
+  - platform: template
+    id: ups_soc
+    name: "SoC"
     unit_of_measurement: "%"
     device_class: battery
-    accuracy_decimals: 0
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+    lambda: 'return id(bus_sma6).state / ${batteries_count};'   # volts per cell
     filters:
+      # the integration's cubic fit of its OCV table (within 0.5 % SoC)
       - calibrate_linear:
-          - 9.0 -> 0.0
-          - 12.6 -> 100.0
+          method: exact
+          datapoints:
+            - 2.545 -> 0
+            - 2.671 -> 3
+            - 2.786 -> 6
+            - 2.924 -> 10
+            - 3.075 -> 15
+            - 3.202 -> 20
+            - 3.398 -> 30
+            - 3.533 -> 40
+            - 3.628 -> 50
+            - 3.702 -> 60
+            - 3.777 -> 70
+            - 3.872 -> 80
+            - 3.935 -> 85
+            - 4.010 -> 90
+            - 4.100 -> 95
+            - 4.209 -> 100
       - clamp:
           min_value: 0
           max_value: 100
+  - platform: template
+    id: ups_capacity
+    name: "Remaining Capacity"
+    unit_of_measurement: "Wh"
+    device_class: energy_storage
+    state_class: measurement
+    accuracy_decimals: 2
+    update_interval: never
+    lambda: |-
+      return ${battery_capacity} / 100.0f * id(ups_soc).state * id(ups_voltage).state / 1000.0f;
+  - platform: template
+    id: ups_time
+    name: "Remaining Time"
+    unit_of_measurement: "h"
+    device_class: duration
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+    lambda: |-
+      // unknown while on mains power
+      if (roundf(id(current_sma10).state * 100) * 10 > ${min_online_current}) return NAN;
+      float watts = -(id(bus_sma6).state * id(current_sma6).state);
+      if (!(watts > 0)) return NAN;
+      float ah = ${battery_capacity} / 100.0f * id(ups_soc).state / 1000.0f;
+      return 10.0f * ah / watts;
 
   # debug
   - platform: wifi_signal
@@ -128,16 +232,16 @@ sensor:
     loop_time:
       name: "Loop Time"
 
-# Create this toggle in HA: Settings > Devices & services > Helpers
 binary_sensor:
-  - platform: homeassistant
-    id: ota_mode
-    entity_id: input_boolean.d1mini_ota_mode
-    on_release:             # toggle switched off: go back to sleep
-      - deep_sleep.allow: ds
-      - deep_sleep.enter: ds
-
-deep_sleep:
-  id: ds
-  run_duration: 5min        # TEMPORARY for pairing; set back to 30s
-  sleep_duration: 5min
+  - platform: template
+    name: "Online"
+    device_class: plug
+    lambda: |-
+      if (!id(current_sma10).has_state()) return {};
+      return roundf(id(current_sma10).state * 100) * 10 > ${min_online_current};
+  - platform: template
+    name: "Charging"
+    device_class: battery_charging
+    lambda: |-
+      if (!id(current_sma10).has_state()) return {};
+      return roundf(id(current_sma10).state * 100) * 10 > ${min_charging_current};
