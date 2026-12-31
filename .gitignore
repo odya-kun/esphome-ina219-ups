@@ -6,3 +6,5 @@ secrets.yaml
 .device-builder*
 .receiver_peers.json
 .offloader_pairings.json
+# Local Makefile settings, e.g. the node address
+local.mk
