@@ -26,10 +26,18 @@ wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
   fast_connect: true        # shorter awake time
+  reboot_timeout: 0s        # no restarts without Wi-Fi, so averages survive an outage
 
 api:
+  reboot_timeout: 0s        # same, while Home Assistant is down
   encryption:
     key: !secret api_key
+
+# true after a failed INA219 read, until a read succeeds again
+globals:
+  - id: ina_lost
+    type: bool
+    initial_value: "false"
 
 # Debug info
 debug:
@@ -40,6 +48,7 @@ interval:
   - interval: ${update_interval}
     then:
       - component.update: ina          # raw values and moving averages
+      - lambda: 'id(ina_lost) = id(ina).status_has_warning() || id(ina).is_failed();'
       - component.update: ups_voltage
       - component.update: ups_current
       - component.update: ups_power
@@ -133,7 +142,7 @@ sensor:
     state_class: measurement
     accuracy_decimals: 2
     update_interval: never
-    lambda: 'return id(bus_sma10).state + id(shunt_sma5).state;'
+    lambda: 'return id(ina_lost) ? NAN : id(bus_sma10).state + id(shunt_sma5).state;'
   - platform: template
     id: ups_current
     name: "Current"
@@ -142,7 +151,7 @@ sensor:
     state_class: measurement
     accuracy_decimals: 2
     update_interval: never
-    lambda: 'return id(current_sma10).state;'
+    lambda: 'return id(ina_lost) ? NAN : id(current_sma10).state;'
   - platform: template
     id: ups_power
     name: "Power"
@@ -151,7 +160,7 @@ sensor:
     state_class: measurement
     accuracy_decimals: 2
     update_interval: never
-    lambda: 'return id(bus_sma10).state * id(current_sma10).state;'
+    lambda: 'return id(ina_lost) ? NAN : id(bus_sma10).state * id(current_sma10).state;'
   - platform: template
     id: ups_soc
     name: "SoC"
@@ -160,7 +169,7 @@ sensor:
     state_class: measurement
     accuracy_decimals: 1
     update_interval: never
-    lambda: 'return id(bus_sma6).state / ${batteries_count};'   # volts per cell
+    lambda: 'return id(ina_lost) ? NAN : id(bus_sma6).state / ${batteries_count};'   # volts per cell
     filters:
       # the integration's cubic fit of its OCV table (within 0.5 % SoC)
       - calibrate_linear:
@@ -182,9 +191,8 @@ sensor:
             - 4.010 -> 90
             - 4.100 -> 95
             - 4.209 -> 100
-      - clamp:
-          min_value: 0
-          max_value: 100
+      # not the clamp filter: it turns an unknown value into 0 %
+      - lambda: 'return std::isnan(x) ? NAN : clamp(x, 0.0f, 100.0f);'
   - platform: template
     id: ups_capacity
     name: "Remaining Capacity"
@@ -204,6 +212,7 @@ sensor:
     accuracy_decimals: 1
     update_interval: never
     lambda: |-
+      if (id(ina_lost)) return NAN;
       // unknown while on mains power
       if (roundf(id(current_sma10).state * 100) * 10 > ${min_online_current}) return NAN;
       float watts = -(id(bus_sma6).state * id(current_sma6).state);
@@ -226,14 +235,18 @@ sensor:
 
 binary_sensor:
   - platform: template
+    id: ups_online
     name: "Online"
     device_class: plug
     lambda: |-
-      if (!id(current_sma10).has_state()) return {};
+      if (id(ina_lost)) id(ups_online).invalidate_state();
+      if (id(ina_lost) || !id(current_sma10).has_state()) return {};
       return roundf(id(current_sma10).state * 100) * 10 > ${min_online_current};
   - platform: template
+    id: ups_charging
     name: "Charging"
     device_class: battery_charging
     lambda: |-
-      if (!id(current_sma10).has_state()) return {};
+      if (id(ina_lost)) id(ups_charging).invalidate_state();
+      if (id(ina_lost) || !id(current_sma10).has_state()) return {};
       return roundf(id(current_sma10).state * 100) * 10 > ${min_charging_current};
