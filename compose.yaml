@@ -5,3 +5,4 @@ services:
       - ./config:/config
     ports:
       - "127.0.0.1:6052:6052"   # dashboard, reachable from this Mac only
+      - "0.0.0.0:6055:6055"     # remote build (peer link), reachable from the home network
